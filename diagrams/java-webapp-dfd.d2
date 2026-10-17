@@ -1,0 +1,163 @@
+# Java Web App on AWS — data flow diagram (reference fixture for TALA layout)
+#
+# Source model: examples/demo-prompt-java-webapp.md (Steps 2–9).
+#   - 3 external entities, 7 processes, 4 data stores
+#   - 5 trust boundaries + 1 plain container (ECS Cluster), nested up to 3 deep
+#   - 14 bidirectional flows (payloads travel both ways on every flow)
+#
+# Render the reference SVG:
+#   d2 --layout=tala diagrams/java-webapp-dfd.d2 diagrams/java-webapp-dfd.tala.svg
+#
+# Layout-relevant features this exercises:
+#   nested containers (root > boundary > container > node), edges that cross
+#   1–3 container borders, sibling edges inside one container, mixed shapes
+#   (person, oval, cylinder, queue, stored_data, rectangle), two-line edge
+#   labels, bidirectional arrowheads, and per-edge/per-container styles.
+
+vars: {
+  d2-config: {
+    layout-engine: tala
+    theme-id: 0
+    pad: 40
+  }
+}
+
+direction: right
+
+# ---------------------------------------------------------------------------
+# Classes (DFD element types)
+# ---------------------------------------------------------------------------
+classes: {
+  trust_boundary: {
+    style: {
+      stroke: "#c62828"
+      stroke-dash: 5
+      stroke-width: 2
+      fill: transparent
+      font-color: "#c62828"
+    }
+  }
+  container: {
+    style: {
+      stroke: "#455a64"
+      stroke-width: 2
+      fill: "#eceff1"
+    }
+  }
+  external_entity: {
+    shape: rectangle
+    style: {
+      fill: "#fff8e1"
+      stroke: "#f9a825"
+    }
+  }
+  process: {
+    shape: oval
+    style: {
+      fill: "#e3f2fd"
+      stroke: "#1565c0"
+    }
+  }
+  data_store: {
+    style: {
+      fill: "#e8f5e9"
+      stroke: "#2e7d32"
+    }
+  }
+  flow: {
+    style: {
+      stroke: "#37474f"
+    }
+  }
+  # Plaintext hop (F3 is HTTP/80, not encrypted).
+  flow_plaintext: {
+    style: {
+      stroke: "#d32f2f"
+      stroke-width: 3
+    }
+  }
+}
+
+# ---------------------------------------------------------------------------
+# Trust boundaries and containers
+# ---------------------------------------------------------------------------
+internet: "Internet" {
+  class: trust_boundary
+
+  ee_user: "End User" {
+    class: external_entity
+    shape: person
+  }
+  ee_stripe: "Stripe\n(out of scope)" {
+    class: external_entity
+    style.stroke-dash: 3
+  }
+}
+
+public_subnet: "AWS Public Subnet (DMZ)" {
+  class: trust_boundary
+
+  p_cdn: "CloudFront CDN" {class: process}
+  p_alb: "Application Load Balancer" {class: process}
+}
+
+private_subnet: "AWS Private Subnet" {
+  class: trust_boundary
+
+  ecs: "ECS Cluster (Fargate)" {
+    class: container
+
+    p_web: "Spring Boot Web Frontend" {class: process}
+    p_api: "Spring Boot REST API" {class: process}
+    p_auth: "Auth Service" {class: process}
+    p_worker: "Background Worker" {class: process}
+  }
+
+  ds_redis: "ElastiCache Redis" {
+    class: data_store
+    shape: stored_data
+  }
+}
+
+data_tier: "AWS Data Tier" {
+  class: trust_boundary
+
+  ds_rds: "RDS PostgreSQL" {
+    class: data_store
+    shape: cylinder
+  }
+  ds_s3: "S3 User Uploads" {
+    class: data_store
+    shape: cylinder
+  }
+}
+
+managed: "AWS Managed Services" {
+  class: trust_boundary
+
+  p_cognito: "Amazon Cognito" {class: process}
+  ee_ses: "Amazon SES" {class: external_entity}
+  ds_sqs: "SQS Job Queue" {
+    class: data_store
+    shape: queue
+  }
+}
+
+# ---------------------------------------------------------------------------
+# Flows (F1–F14). Every flow carries payloads in both directions, so all
+# edges are drawn with arrowheads at both ends.
+# ---------------------------------------------------------------------------
+internet.ee_user <-> public_subnet.p_cdn: "F1 Browser <-> CDN\nHTTPS/443" {class: flow}
+public_subnet.p_cdn <-> public_subnet.p_alb: "F2 CDN origin fetch\nHTTPS/443" {class: flow}
+public_subnet.p_alb <-> private_subnet.ecs.p_web: "F3 ALB → Web Frontend\nHTTP/80 (in-VPC)" {class: flow_plaintext}
+private_subnet.ecs.p_web <-> private_subnet.ecs.p_auth: "F4 Sign-in / token refresh\nHTTPS/443 (mTLS)" {class: flow}
+private_subnet.ecs.p_auth <-> managed.p_cognito: "F5 Cognito AdminInitiateAuth\nHTTPS/443 (IAM)" {class: flow}
+private_subnet.ecs.p_auth <-> data_tier.ds_rds: "F6 User-account lookup\nPostgreSQL/5432 (TLS)" {class: flow}
+private_subnet.ecs.p_web <-> private_subnet.ecs.p_api: "F7 API call (JWT-bearing)\nHTTPS/443 (mTLS)" {class: flow}
+private_subnet.ecs.p_api <-> data_tier.ds_rds: "F8 Application query\nPostgreSQL/5432 (TLS)" {class: flow}
+private_subnet.ecs.p_api <-> private_subnet.ds_redis: "F9 Session / rate-limit cache\nRedis/6379 (TLS)" {class: flow}
+private_subnet.ecs.p_api <-> data_tier.ds_s3: "F10 User-upload read/write\nHTTPS/443 (S3 SigV4)" {class: flow}
+private_subnet.ecs.p_api <-> managed.ds_sqs: "F11 Enqueue async job\nHTTPS/443 (SQS SendMessage)" {class: flow}
+private_subnet.ecs.p_api <-> internet.ee_stripe: "F12 Charge payment\nHTTPS/443" {class: flow}
+private_subnet.ecs.p_worker <-> managed.ds_sqs: "F13 Poll job queue\nHTTPS/443 (SQS ReceiveMessage)" {class: flow}
+private_subnet.ecs.p_worker <-> managed.ee_ses: "F14 Send transactional email\nHTTPS/443 (SES SendEmail)" {class: flow}
